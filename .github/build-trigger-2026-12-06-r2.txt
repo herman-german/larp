@@ -1,0 +1,1 @@
+Retrigger after fixing the PR 646 merge resolver's test insertion point.
