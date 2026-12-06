@@ -146,6 +146,6 @@ multi_test = """
 """
 replace_once(
     "crates/larp-gpu/src/pipeline/make.rs",
-    "    fn pending(stage: &'static str, name: &str) -> Arc<Pending> {",
-    multi_test + "    fn pending(stage: &'static str, name: &str) -> Arc<Pending> {"
+    "    #[test]\n    fn parse_hot_max_handles_defaults_keywords_numbers_and_invalid_inputs() {",
+    multi_test + "    #[test]\n    fn parse_hot_max_handles_defaults_keywords_numbers_and_invalid_inputs() {"
 )
