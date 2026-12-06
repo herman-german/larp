@@ -37,6 +37,14 @@ replace_once(
     "translate::run(paths, validate, pipelines, list, jobs)",
     "translate::run(paths, validate, pipelines, list, jobs, save_cache)"
 )
+# The AMD v1.1.6 baseline deliberately keeps the Agility SDK version fixed.
+# The newer main branch's dynamic agility::choose() call has no implementation
+# in the AMD baseline module, so retain the AMD startup path.
+replace_once(
+    "apps/larp/src/main.rs",
+    "    agility::choose();\n",
+    ""
+)
 
 # Keep both PRs' CLI tests in the existing #646 test module.
 test = """
