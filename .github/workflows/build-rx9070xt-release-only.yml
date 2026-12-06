@@ -1,0 +1,162 @@
+name: Build RX 9070 XT stutter-fix stack (release-only fallback)
+
+on:
+  push:
+    branches:
+      - ai/9070xt-stutter-pr-stack
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rx9070xt-stutter-release-only
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out build workflow
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python for source conflict resolution
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch AMD baseline and requested PRs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item ".github/scripts/merge_pr_572_646.py" (Join-Path $env:RUNNER_TEMP "merge_pr_572_646.py") -Force
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/gamingwithhomie/larp.git
+
+          git fetch upstream refs/tags/v1.1.6-amd:refs/tags/v1.1.6-amd
+          git fetch upstream refs/pull/572/head:refs/remotes/upstream/pr-572
+          git fetch upstream refs/pull/646/head:refs/remotes/upstream/pr-646
+          git fetch upstream refs/pull/654/head:refs/remotes/upstream/pr-654
+
+          git switch --detach refs/tags/v1.1.6-amd
+          git switch -c build/rx9070xt-stutter-stack
+
+          $base = "459db1396fe1703265add4bccf81753bbd016c0c"
+          $prs = @(
+            @{ Number = 572; Ref = "refs/remotes/upstream/pr-572" },
+            @{ Number = 646; Ref = "refs/remotes/upstream/pr-646" },
+            @{ Number = 654; Ref = "refs/remotes/upstream/pr-654" }
+          )
+
+          foreach ($pr in $prs) {
+            Write-Host "Applying PR #$($pr.Number)"
+            $commits = @(git rev-list --reverse --first-parent "$base..$($pr.Ref)")
+            if ($LASTEXITCODE -ne 0) { throw "Could not enumerate commits for PR #$($pr.Number)" }
+            if ($commits.Count -eq 0) { throw "No commits found for PR #$($pr.Number)" }
+
+            foreach ($commit in $commits) {
+              Write-Host "Cherry-picking $commit"
+              git cherry-pick $commit
+              if ($LASTEXITCODE -ne 0) {
+                if ($pr.Number -ne 646) {
+                  git status --short
+                  throw "Cherry-pick conflict in PR #$($pr.Number), commit $commit"
+                }
+
+                Write-Host "Resolving the known overlapping #572/#646 changes without dropping either feature."
+                git checkout --theirs -- apps/larp/src/main.rs crates/larp-gpu/src/lib.rs crates/larp-gpu/src/pipeline/make.rs
+                if ($LASTEXITCODE -ne 0) { throw "Could not select the #646 side for conflicted files" }
+
+                $mergeScript = Join-Path $env:RUNNER_TEMP "merge_pr_572_646.py"
+                python $mergeScript
+                if ($LASTEXITCODE -ne 0) { throw "The #572/#646 conflict-resolution script failed" }
+
+                git add apps/larp/src/main.rs crates/larp-gpu/src/lib.rs crates/larp-gpu/src/pipeline/make.rs
+                git cherry-pick --continue
+                if ($LASTEXITCODE -ne 0) { throw "Could not complete the resolved #646 cherry-pick" }
+              }
+            }
+          }
+
+          Write-Host "Final source revision:"
+          git log -5 --oneline
+          "BASE_AMD=$(git rev-parse refs/tags/v1.1.6-amd)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "STACK_HEAD=$(git rev-parse HEAD)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-amd-rx9070xt-pr-stack
+
+      - name: Verify DXC and Windows SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dxc = Get-Command dxc.exe -ErrorAction SilentlyContinue
+          if (-not $dxc) {
+            $candidates = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter dxc.exe -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } |
+              Sort-Object FullName -Descending
+            if ($candidates.Count -gt 0) {
+              $dxcPath = $candidates[0].Directory.FullName
+              Add-Content -Path $env:GITHUB_PATH -Value $dxcPath
+              Write-Host "Using DXC: $($candidates[0].FullName)"
+            } else {
+              throw "dxc.exe was not found in the Windows SDK on this runner."
+            }
+          } else {
+            Write-Host "Using DXC: $($dxc.Source)"
+          }
+
+      - name: Build release executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release -p larp
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
+          if (-not (Test-Path "target/release/larp.exe")) { throw "target/release/larp.exe was not produced" }
+
+      - name: Package executable and build notes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "staging" | Out-Null
+          Copy-Item "target/release/larp.exe" "staging/larp.exe"
+          $hash = (Get-FileHash "staging/larp.exe" -Algorithm SHA256).Hash
+          @"
+          LARP RX 9070 XT stutter-fix build
+
+          AMD baseline: v1.1.6-amd
+          Requested PRs: #572, #646, #654
+          AMD baseline commit: $env:BASE_AMD
+          Combined source commit: $env:STACK_HEAD
+          larp.exe SHA-256: $hash
+
+          Installation:
+          1. Close the game and make a backup of your existing Larp\bin\larp.exe.
+          2. Replace Larp\bin\larp.exe with this larp.exe.
+          3. Keep the rest of your existing AMD LARP package and its cache/data folders.
+
+          Runtime options to test (set in Larp\bin\launch.ps1):
+          $env:LARP_PIPELINE_WAIT_MS = "8"
+          $env:LARP_PIPELINE_WAIT_MULTI_DROP = "1"
+          $env:LARP_SOUND_THREADS = "1"
+
+          PR #646 adds: larp.exe prewarm [--jobs N] [--scan <game_dir>].
+          PR #572 adds: larp.exe translate --save-cache <paths>...
+          "@ | Set-Content "staging/BUILD-INFO.txt" -Encoding UTF8
+          "Executable SHA-256: $hash"
+      
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-rx9070xt-pr572-pr646-pr654-release-only
+          path: staging/*
+          if-no-files-found: error
+          retention-days: 7
