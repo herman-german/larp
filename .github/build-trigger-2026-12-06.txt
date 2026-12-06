@@ -1,0 +1,1 @@
+Triggers the Windows build workflow after the PR 572/646 merge resolver was added.
