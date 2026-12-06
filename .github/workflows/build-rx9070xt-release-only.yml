@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rx9070xt-stutter-release-only
+  group: rx9070xt-stutter-release-only-amd-fix
   cancel-in-progress: false
 
 jobs:
